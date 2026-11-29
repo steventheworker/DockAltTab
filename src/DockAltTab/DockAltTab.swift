@@ -51,6 +51,7 @@ class DockAltTab {
         guard !isRunning else { return }
         isRunning = true
         refreshDockState()
+        _ = DockPressHighlight.shared // materialise the pressed-icon dim window on the space we launch on
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.bundleIdentifier == "com.apple.dock" else { return }

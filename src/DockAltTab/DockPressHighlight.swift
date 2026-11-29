@@ -16,10 +16,36 @@ class DockPressHighlight {
     private static let minimumIconSide: CGFloat = 2
 
     private var window: NSWindow?
+    private var lastCell: CGRect?
+
+    private init() {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeSpaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        // build the window on the space we launch on, so the first press doesn't pay for window materialisation
+        _ = ensureWindow()
+    }
+
+    /// The dim window is current-space only, so one created on the old space can never be shown on the new one
+    /// (ordering it front does nothing there). That is what made a `.canJoinAllSpaces` window stop working.
+    @objc private func activeSpaceChanged(_ notification: Notification) {
+        // the notification can arrive before the switch has fully landed; give the new space a beat
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.rebuildWindowForCurrentSpace()
+        }
+    }
+
+    private func rebuildWindowForCurrentSpace() {
+        let wasVisible = window?.isVisible ?? false
+        window?.orderOut(nil)
+        window = nil
+        _ = ensureWindow()
+        guard wasVisible, let cell = lastCell else { return }
+        show(cell: cell) // don't end a press that is still ongoing across the rebuild
+    }
 
     /// Dims the icon in the given AX Dock cell (top-left origin, as the event tap and AX report it).
     /// No-op when the cell has no usable frame.
     func show(cell: CGRect) {
+        lastCell = cell
         guard let frame = iconDrawFrame(inCell: cell), let mainHeight = NSScreen.screens.first?.frame.height else { return }
         let window = ensureWindow()
         window.contentView?.layer?.cornerRadius = (frame.width * Self.cornerRatio).rounded()
@@ -58,8 +84,10 @@ class DockPressHighlight {
         window.isRestorable = false
         window.hidesOnDeactivate = false
         window.ignoresMouseEvents = true
-        // A window is otherwise bound to the space it was first ordered in; the Dock shows on every space.
-        window.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenAuxiliary, .canJoinAllSpaces]
+        // Deliberately not .canJoinAllSpaces: the Dock shows on every space, but a long-lived joining window gets
+        // pinned to the space it was created on and eventually stops appearing on the others. activeSpaceChanged
+        // rebuilds the window instead, so it is always created on the space the Dock is pressed on.
+        window.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenAuxiliary]
         let dimView = NSView()
         dimView.wantsLayer = true
         dimView.layer?.backgroundColor = NSColor(white: 0, alpha: Self.dimAlpha).cgColor
