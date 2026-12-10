@@ -4,7 +4,26 @@ import ScreenCaptureKit
 @available(macOS 14.0, *)
 class WindowCaptureScreenshots {
     // SCShareableContent.getExcludingDesktopWindows is expensive for the OS; we cache as much as possible
-    static var cachedSCWindows = [SCWindow]()
+    private static let cacheLock = NSLock()
+    private static var cachedSCWindows = [CGWindowID: SCWindow]()
+
+    private static func cachedWindowsSnapshot() -> [CGWindowID: SCWindow] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cachedSCWindows
+    }
+
+    @discardableResult
+    private static func replaceCachedWindows(_ windows: [SCWindow]) -> [CGWindowID: SCWindow] {
+        var snapshot = [CGWindowID: SCWindow]()
+        for window in windows {
+            snapshot[window.windowID] = window
+        }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        cachedSCWindows = snapshot
+        return snapshot
+    }
 
     static func oneTimeScreenshots(_ windowsToScreenshot: [Window], _ source: RefreshCausedBy) {
         let windows = windowsToScreenshot.compactMap { $0.cgWindowId }
@@ -21,7 +40,9 @@ class WindowCaptureScreenshots {
     static func invalidate(_ wid: CGWindowID?) {
         guard let wid else { return }
         BackgroundWork.screenshotsQueue.addOperation {
-            cachedSCWindows.removeAll { $0.windowID == wid }
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            cachedSCWindows.removeValue(forKey: wid)
         }
     }
 
@@ -37,12 +58,11 @@ class WindowCaptureScreenshots {
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { shareableContent, error in
             guard let shareableContent, error == nil else { Logger.error { "\(shareableContent == nil) \(error)" }; return }
             guard source != .refreshOnlyThumbnailsAfterShowUi || App.appIsBeingUsed else { return }
-            // this callback is executed on an undetermined queue; we move execution to main-thread
             BackgroundWork.screenshotsQueue.addOperation {
-                cachedSCWindows = shareableContent.windows
+                let snapshot = replaceCachedWindows(shareableContent.windows)
                 guard source != .refreshOnlyThumbnailsAfterShowUi || App.appIsBeingUsed else { return }
                 for notCachedWindow in notCachedWindows {
-                    if let cachedWindow = (cachedSCWindows.first { $0.windowID == notCachedWindow }) {
+                    if let cachedWindow = snapshot[notCachedWindow] {
                         oneTimeCapture(cachedWindow, source)
                     } else {
                         Logger.debug { "wid:\(notCachedWindow) was not found in SCShareableContent windows" }
@@ -53,10 +73,11 @@ class WindowCaptureScreenshots {
     }
 
     private static func sortCachedAndNotCached(_ windows: [CGWindowID]) -> ([SCWindow], [CGWindowID]) {
+        let snapshot = cachedWindowsSnapshot()
         var cachedWindows = [SCWindow]()
         var notCachedWindows = [CGWindowID]()
         for window in windows {
-            if let cachedWindow = (cachedSCWindows.first { $0.windowID == window }) {
+            if let cachedWindow = snapshot[window] {
                 cachedWindows.append(cachedWindow)
             } else {
                 notCachedWindows.append(window)
